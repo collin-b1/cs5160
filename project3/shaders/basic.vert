@@ -13,8 +13,8 @@ uniform mat4 uProjection;    // view space   -> clip space
 uniform mat3 uNormalMatrix;  // transforms normals into world space (inverse transpose of uModel)
 
 out vec2 vTexCoord;
-out vec3 vWorldNormal;   // not used yet; ready for lighting
-out vec3 vWorldPosition; // not used yet; ready for lighting
+out vec3 vWorldNormal; // used for lighting
+out vec3 vWorldPosition; // used for lighting
 
 void main() {
   vec4 worldPosition = uModel * vec4(aPosition, 1.0);
