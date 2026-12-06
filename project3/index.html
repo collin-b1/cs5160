@@ -7,6 +7,11 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #26262b;
                  font: 14px/1.4 system-ui, sans-serif; color: #eee; }
+    body { display: flex; flex-direction: column; }
+    header { flex: 0 0 auto; padding: 8px 14px; background: #1b1b1f; border-bottom: 1px solid #444; }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    header p { margin: 2px 0 0; font-size: 13px; color: #bbb; }
+    main { position: relative; flex: 1 1 auto; min-height: 0; }
     #canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #panel { position: absolute; top: 12px; left: 12px; padding: 10px 12px; min-width: 220px;
              background: rgba(0, 0, 0, 0.55); border-radius: 6px; }
@@ -21,31 +26,38 @@
   </style>
 </head>
 <body>
-  <canvas id="canvas"></canvas>
+  <header>
+    <h1>Project 3: Graphics-BLINK</h1>
+    <p>by: Collin Barrett</p>
+  </header>
 
-  <div id="panel">
-    <label>
-      Model
-      <select id="model-select">
-        <option value="spot" selected>Spot the cow</option>
-        <option value="teapot">Utah teapot</option>
-      </select>
-    </label>
-    <button id="reset-view" type="button">Reset view</button>
-    <div id="status"></div>
-    <div class="hint">Drag: orbit · Shift/right-drag: pan · Wheel: zoom · R: reset</div>
-    <div class="credits">
-      Spot: Keenan Crane, public domain
-      (<a href="https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/" target="_blank" rel="noopener">model repository</a>).<br>
-      Teapot and bricks: Univ. of Utah
-      <a href="https://graphics.cs.utah.edu/courses/cs4600/fall2026/?prj=4" target="_blank" rel="noopener">CS 4600</a>
-      (Cem Yuksel); Martin Newell's 1975 Utah teapot.
+  <main>
+    <canvas id="canvas"></canvas>
+
+    <div id="panel">
+      <label>
+        Model
+        <select id="model-select">
+          <option value="spot" selected>Spot the cow</option>
+          <option value="teapot">Utah teapot</option>
+        </select>
+      </label>
+      <button id="reset-view" type="button">Reset view</button>
+      <div id="status"></div>
+      <div class="hint">Drag: orbit · Shift/right-drag: pan · Wheel: zoom · R: reset</div>
+      <div class="credits">
+        Spot: Keenan Crane, public domain
+        (<a href="https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/" target="_blank" rel="noopener">model repository</a>).<br>
+        Teapot and bricks: Univ. of Utah
+        <a href="https://graphics.cs.utah.edu/courses/cs4600/fall2026/?prj=4" target="_blank" rel="noopener">CS 4600</a>
+        (Cem Yuksel); Martin Newell's 1975 Utah teapot.
+      </div>
+
+      <!-- TODO (UI controls): add inputs for your light settings here. -->
     </div>
 
-    <!-- TODO (UI controls): add inputs for your light settings here. -->
-  </div>
-
-  <div id="error" hidden></div>
+    <div id="error" hidden></div>
+  </main>
 
   <!-- gl-matrix is a classic script: it runs first and creates the global `glMatrix`.
        Module scripts (below) always run after classic scripts like this one. -->
