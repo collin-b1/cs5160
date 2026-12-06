@@ -3,14 +3,21 @@
 // Read this file top to bottom: main() runs the startup steps in order,
 // loadModel() shows how we wait for files, and render() draws one frame.
 
-import { parseOBJ } from './obj-loader.js';
 import {
-  loadText, loadImage, showError, getWebGL2Context, resizeCanvasToDisplaySize,
-  createProgram, getUniforms, createAttributeBuffer, createIndexBuffer, createTexture,
+  createAttributeBuffer, createIndexBuffer,
+  createProgram,
+  createTexture,
+  getUniforms,
+  getWebGL2Context,
+  loadImage,
+  loadText,
   OrbitCamera,
+  resizeCanvasToDisplaySize,
+  showError,
 } from './helpers.js';
+import { parseOBJ } from './obj-loader.js';
 
-const { mat3, mat4 } = glMatrix;
+const { mat3, mat4, vec3 } = glMatrix;
 
 // -----------------------------------------------------------------------------
 // Settings
@@ -19,7 +26,8 @@ const { mat3, mat4 } = glMatrix;
 // Each entry in the model dropdown (index.html) must have a matching key here.
 const MODELS = {
   spot:   { obj: 'models/spot.obj',   texture: 'models/spot_texture.png' },
-  teapot: { obj: 'models/teapot.obj', texture: 'models/bricks.png' }
+  teapot: { obj: 'models/teapot.obj', texture: 'models/bricks.png' },
+  tree: { obj: 'models/tree.obj', texture: 'models/tree.png' }
 };
 
 // Must match the layout(location = N) numbers in shaders/basic.vert.
@@ -28,6 +36,31 @@ const ATTRIB = { position: 0, normal: 1, texCoord: 2 };
 const BACKGROUND_COLOR = [0.15, 0.15, 0.17, 1.0];
 const FALLBACK_COLOR = [1.0, 0.0, 1.0]; // magenta = "no texture coordinates"
 const FIELD_OF_VIEW = (45 * Math.PI) / 180;
+
+// Lights and material, all in world space. The model fits inside [-1, 1] and
+// sits at the origin. Each light's color is multiplied by its intensity before
+// it goes to the shader.
+const LIGHTING = {
+  ambient: { color: [1.0, 1.0, 1.0], intensity: 0.15 },
+  directional: {
+    direction: [0.6, -1.0, -0.5], // travels down and away: lit from upper left, front
+    color: [1.0, 0.96, 0.9],      // slightly warm
+    intensity: 0.6,
+  },
+  spot: {
+    position: [2.0, 2.5, 1.5],
+    target: [0.0, 0.0, 0.0],      // the cone points from position toward target
+    color: [0.75, 0.85, 1.0],     // slightly cool, so its pool of light stands out
+    intensity: 1.0,
+    innerAngleDeg: 8,             // full brightness inside this half-angle
+    outerAngleDeg: 14,            // fades to zero at this half-angle
+  },
+  material: {
+    specularColor: [1.0, 1.0, 1.0],
+    specularStrength: 0.5,        // scales specularColor
+    shininess: 48,                // Blinn-Phong exponent
+  },
+};
 
 // A float has about 7 significant digits. If time grew forever, animations in
 // the shader would get choppy after a few hours, so we wrap it around instead.
@@ -68,7 +101,11 @@ async function main() {
   uniforms = getUniforms(gl, program, [
     'uModel', 'uView', 'uProjection', 'uNormalMatrix',
     'uTexture', 'uHasTexture', 'uFallbackColor', 'uTime',
-    // TODO (lighting): add the names of your light and material uniforms here.
+    'uCameraPosition', 'uAmbientColor',
+    'uDirLightDirection', 'uDirLightColor',
+    'uSpotLightPosition', 'uSpotLightDirection', 'uSpotLightColor',
+    'uSpotCosInner', 'uSpotCosOuter',
+    'uSpecularColor', 'uShininess',
   ]);
 
   camera = new OrbitCamera(canvas);
@@ -197,8 +234,8 @@ function render(timeMs) {
   gl.uniform1i(uniforms.uHasTexture, currentModel.hasUVs ? 1 : 0);
   gl.uniform3fv(uniforms.uFallbackColor, FALLBACK_COLOR);
 
-  // TODO (lighting): send light and material values to the shaders here,
-  // e.g. the camera position from camera.getPosition().
+  // --- Lights and material ---
+  setLightingUniforms();
 
   // TODO (artistic): update any values that change over time here.
 
@@ -208,4 +245,27 @@ function render(timeMs) {
   gl.bindVertexArray(null);
 
   requestAnimationFrame(render);
+}
+
+/** Send the camera position and everything in LIGHTING to the shaders. */
+function setLightingUniforms() {
+  const { ambient, directional, spot, material } = LIGHTING;
+  const scaled = (color, k) => vec3.scale(vec3.create(), color, k);
+
+  gl.uniform3fv(uniforms.uCameraPosition, camera.getPosition());
+  gl.uniform3fv(uniforms.uAmbientColor, scaled(ambient.color, ambient.intensity));
+
+  gl.uniform3fv(uniforms.uDirLightDirection, directional.direction);
+  gl.uniform3fv(uniforms.uDirLightColor, scaled(directional.color, directional.intensity));
+
+  const spotDirection = vec3.subtract(vec3.create(), spot.target, spot.position);
+  gl.uniform3fv(uniforms.uSpotLightPosition, spot.position);
+  gl.uniform3fv(uniforms.uSpotLightDirection, spotDirection);
+  gl.uniform3fv(uniforms.uSpotLightColor, scaled(spot.color, spot.intensity));
+  // The shader compares cosines, which saves an acos() per pixel.
+  gl.uniform1f(uniforms.uSpotCosInner, Math.cos((spot.innerAngleDeg * Math.PI) / 180));
+  gl.uniform1f(uniforms.uSpotCosOuter, Math.cos((spot.outerAngleDeg * Math.PI) / 180));
+
+  gl.uniform3fv(uniforms.uSpecularColor, scaled(material.specularColor, material.specularStrength));
+  gl.uniform1f(uniforms.uShininess, material.shininess);
 }
