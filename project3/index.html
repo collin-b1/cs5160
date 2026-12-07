@@ -23,6 +23,11 @@
     #controls .scale { display: flex; justify-content: space-between; margin: -2px 44px 8px 84px;
                        font-size: 11px; color: #999; }
     #controls button { margin-top: 8px; }
+    #controls #show-toggle { display: block; width: 100%; margin: 0 0 10px; padding: 7px; font-size: 14px;
+                             font-weight: 600; color: #fff; border: none; border-radius: 4px; cursor: pointer;
+                             background: linear-gradient(90deg, #c0392b, #d4a017, #27ae60); }
+    #controls #show-toggle:disabled { opacity: 0.6; cursor: wait; }
+    #controls input:disabled { opacity: 0.4; }
     #controls .hint { margin-top: 8px; font-size: 12px; color: #bbb; }
     #error { position: absolute; inset: 0; margin: auto; width: min(560px, 90%); height: fit-content;
              padding: 16px; background: #5a1d1d; border: 1px solid #c44; border-radius: 6px;
@@ -41,6 +46,7 @@
     <!-- Lighting controls. Each input's data-bind names the value it edits in
          `settings` (main.js); an <output> after a slider shows its value. -->
     <div id="controls">
+      <button id="show-toggle" type="button">▶ Play light show</button>
       <label class="row"><span>Time of day</span><input type="range" min="0" max="1" step="0.01" data-bind="timeOfDay"></label>
       <div class="scale"><span>Day</span><span>Sunset</span><span>Night</span></div>
       <label class="row"><span>Light color</span><input type="color" data-bind="lightColor"></label>
