@@ -29,7 +29,6 @@ After editing a shader, reload the page. If changes don't show up, do a hard rel
 | Right-drag or Shift-drag | Pan |
 | Mouse wheel | Zoom |
 | R or **Reset view** | Back to the starting view |
-| Model dropdown | Switch between Spot and the teapot |
 
 ## Files
 
@@ -37,8 +36,8 @@ After editing a shader, reload the page. If changes don't show up, do a hard rel
 |------|--------------|--------------|
 | `main.js` | **you** | Startup, loading (shows the async sequence), render loop |
 | `shaders/basic.vert` | **you** | Vertex shader: transforms vertices, passes data to the fragment shader |
-| `shaders/basic.frag` | **you** | Fragment shader: currently texture color only |
-| `index.html` | **you** (controls) | Page layout, model dropdown, place for your UI |
+| `shaders/basic.frag` | **you** | Fragment shader: Blinn-Phong lighting from a sun/moon, a spotlight and ambient light |
+| `index.html` | **you** (controls) | Page layout, lighting controls (time of day, light color, intensity) |
 | `obj-loader.js` | provided | OBJ parser: triangulation, de-indexing, normals, centering |
 | `helpers.js` | provided | Shader, buffer and texture helpers; orbit camera |
 | `lib/gl-matrix-min.js` | provided | [gl-matrix](https://glmatrix.net/) 3.4.3 math library |
@@ -58,9 +57,4 @@ Places where your work goes are marked with `TODO` comments, labeled by topic:
 
 ## Credits
 
-- **Spot** (`spot.obj`, `spot_texture.png`): by Keenan Crane, released into the public domain.
-  From [Keenan's 3D Model Repository](https://www.cs.cmu.edu/~kmcrane/Projects/ModelRepository/).
-- **Utah teapot** (`teapot.obj`) and **brick texture** (`bricks.png`): from the University of Utah
-  [CS 4600](https://graphics.cs.utah.edu/courses/cs4600/fall2026/?prj=4) Project 4 materials
-  (Cem Yuksel). The teapot is Martin Newell's 1975 Utah teapot.
 - **gl-matrix**: Brandon Jones and Colin MacKenzie IV, MIT license (see the header of `lib/gl-matrix-min.js`).

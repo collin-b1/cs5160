@@ -23,43 +23,68 @@ const { mat3, mat4, vec3 } = glMatrix;
 // Settings
 // -----------------------------------------------------------------------------
 
-// Each entry in the model dropdown (index.html) must have a matching key here.
-const MODELS = {
-  spot:   { obj: 'models/spot.obj',   texture: 'models/spot_texture.png' },
-  teapot: { obj: 'models/teapot.obj', texture: 'models/bricks.png' },
-  tree: { obj: 'models/tree.obj', texture: 'models/tree.png' }
-};
+// The one model this page shows, and its texture.
+const MODEL = { obj: 'models/tree.obj', texture: 'models/tree.png' };
 
 // Must match the layout(location = N) numbers in shaders/basic.vert.
 const ATTRIB = { position: 0, normal: 1, texCoord: 2 };
 
-const BACKGROUND_COLOR = [0.15, 0.15, 0.17, 1.0];
 const FALLBACK_COLOR = [1.0, 0.0, 1.0]; // magenta = "no texture coordinates"
 const FIELD_OF_VIEW = (45 * Math.PI) / 180;
 
-// Lights and material, all in world space. The model fits inside [-1, 1] and
-// sits at the origin. Each light's color is multiplied by its intensity before
-// it goes to the shader.
-const LIGHTING = {
-  ambient: { color: [1.0, 1.0, 1.0], intensity: 0.15 },
-  directional: {
-    direction: [0.6, -1.0, -0.5], // travels down and away: lit from upper left, front
-    color: [1.0, 0.96, 0.9],      // slightly warm
-    intensity: 0.6,
-  },
-  spot: {
-    position: [2.0, 2.5, 1.5],
-    target: [0.0, 0.0, 0.0],      // the cone points from position toward target
-    color: [0.75, 0.85, 1.0],     // slightly cool, so its pool of light stands out
-    intensity: 1.0,
-    innerAngleDeg: 8,             // full brightness inside this half-angle
-    outerAngleDeg: 14,            // fades to zero at this half-angle
-  },
-  material: {
-    specularColor: [1.0, 1.0, 1.0],
-    specularStrength: 0.5,        // scales specularColor
-    shininess: 48,                // Blinn-Phong exponent
-  },
+// What the controls panel edits. The inputs in index.html name these values
+// with data-bind="key".
+const DEFAULT_SETTINGS = {
+  timeOfDay: 0,                   // 0 = midday, 0.5 = sunset, 1 = night
+  lightColor: [1.0, 1.0, 1.0],    // tints every light
+  lightIntensity: 1.0,            // scales every light
+};
+
+// How the scene looks at points along the time-of-day slider. Values between
+// two keyframes are blended linearly (see sceneAt()).
+//   sun:     the directional light (the sun by day, the moon by night)
+//   ambient: the directionless fill light
+//   lamp:    brightness of the spotlight, which comes on as it gets dark
+//   sky:     the background color
+const TIME_OF_DAY = [
+  { t: 0.0, sunColor: [1.0, 0.97, 0.9],  sunIntensity: 0.95, sunElevationDeg: 60,
+            ambientColor: [0.65, 0.75, 1.0], ambientIntensity: 0.3,
+            lamp: 0.0, sky: [0.53, 0.74, 0.94] },
+  { t: 0.5, sunColor: [1.0, 0.55, 0.3],  sunIntensity: 0.7,  sunElevationDeg: 8,
+            ambientColor: [1.0, 0.65, 0.55], ambientIntensity: 0.15,
+            lamp: 0.5, sky: [0.86, 0.45, 0.32] },
+  { t: 1.0, sunColor: [0.55, 0.65, 1.0], sunIntensity: 0.25, sunElevationDeg: 40,
+            ambientColor: [0.35, 0.4, 0.7],  ambientIntensity: 0.08,
+            lamp: 1.3, sky: [0.03, 0.04, 0.1] },
+];
+const SUN_AZIMUTH_DEG = -50; // the sun and moon sit to the front left of the model
+
+// The spotlight: a warm lamp above and in front of the model, aimed at its
+// center. World space: the model fits inside [-1, 1] and sits at the origin.
+const LAMP = {
+  position: [1.2, 3.0, 2.0],
+  target: [0.0, 0.0, 0.0],
+  color: [1.0, 0.82, 0.55],
+  innerAngleDeg: 14,              // full brightness inside this half-angle
+  outerAngleDeg: 24,              // fades to zero at this half-angle
+};
+
+// The snowy ground: a flat square under the model, with a snow texture made in
+// code (see makeSnowTexture()). It is far larger than the view, and fog hides its edge.
+const GROUND = {
+  halfSize: 30,                   // the square spans -halfSize..halfSize in x and z
+  textureRepeats: 24,             // how many times the snow texture tiles across it
+};
+
+// Distance fog: surfaces fade into the sky color between these distances from
+// the camera, so the ground blends into the horizon instead of ending in an edge.
+const FOG = { near: 10, far: 26 };
+
+// Material. The diffuse color (Kd) comes from the texture.
+const MATERIAL = {
+  model: 'blinn',                 // specular model: 'blinn' (n·h) or 'phong' (r·v)
+  specularColor: [0.3, 0.3, 0.3], // Ks
+  shininess: 32,                  // alpha
 };
 
 // A float has about 7 significant digits. If time grew forever, animations in
@@ -73,8 +98,9 @@ let gl;              // the WebGL2 context
 let program;         // the compiled shader program
 let uniforms;        // uniform locations, by name
 let camera;          // OrbitCamera from helpers.js
-let currentModel = null; // what render() draws: { vao, indexCount, texture, hasUVs, buffers }
-let latestLoadId = 0;    // see loadModel()
+let currentModel = null; // the tree: { vao, indexCount, texture, hasUVs, buffers, minY }
+let ground = null;       // the snowy ground, in the same form
+const settings = structuredClone(DEFAULT_SETTINGS); // current values, edited by the controls panel
 
 // -----------------------------------------------------------------------------
 // Startup
@@ -88,8 +114,8 @@ async function main() {
   const canvas = document.getElementById('canvas');
   gl = getWebGL2Context(canvas);
   gl.enable(gl.DEPTH_TEST);
-  // Back-face culling stays OFF: the teapot has open edges (around the lid and
-  // spout), and culling would make the inside of those openings disappear.
+  // Back-face culling stays OFF, so models with open edges (or seen from
+  // below the ground) don't have holes.
 
   // Step 1: load both shader files *at the same time*, then wait for both.
   // Promise.all resolves when every promise in the list has resolved.
@@ -105,24 +131,28 @@ async function main() {
     'uDirLightDirection', 'uDirLightColor',
     'uSpotLightPosition', 'uSpotLightDirection', 'uSpotLightColor',
     'uSpotCosInner', 'uSpotCosOuter',
-    'uSpecularColor', 'uShininess',
+    'uSpecularColor', 'uShininess', 'uUsePhong',
+    'uFogColor', 'uFogNear', 'uFogFar',
   ]);
 
   camera = new OrbitCamera(canvas);
 
-  // Step 2: load the first model. `await` pauses main() here until the OBJ
+  // Step 2: load the model. `await` pauses main() here until the OBJ
   // file AND its texture image have both arrived, so render() never runs
   // with a missing texture (the classic "black model" bug).
-  const modelSelect = document.getElementById('model-select');
-  await loadModel(modelSelect.value);
+  currentModel = await loadModel(MODEL);
+  // The ground sits at the bottom of the tree, a hair lower so a flat base
+  // on the tree doesn't flicker against it (z-fighting).
+  ground = createGround(currentModel.minY - 0.002);
 
   // Step 3: hook up the page controls.
-  modelSelect.addEventListener('change', () => {
-    loadModel(modelSelect.value).catch(showError);
-  });
   document.getElementById('reset-view').addEventListener('click', () => camera.reset());
 
-  // TODO (UI controls): connect your light controls in index.html here.
+  bindControls();
+  document.getElementById('reset-lighting').addEventListener('click', () => {
+    Object.assign(settings, structuredClone(DEFAULT_SETTINGS));
+    refreshControls();
+  });
 
   // Step 4: everything is ready, so start drawing.
   requestAnimationFrame(render);
@@ -132,38 +162,20 @@ async function main() {
 // Loading a model
 // -----------------------------------------------------------------------------
 
-async function loadModel(name) {
-  const files = MODELS[name];
-  if (!files) throw new Error(`No model named "${name}" in MODELS (main.js).`);
-
-  // If the user picks another model before this one finishes loading, the
-  // newer request should win. Each call takes a ticket number; when the files
-  // arrive we check that our ticket is still the latest.
-  const loadId = ++latestLoadId;
-  setStatus(`Loading ${name}…`);
-
+/** Download an OBJ file and its texture, then upload both to the GPU. */
+async function loadModel(files) {
   // Start both downloads at once and wait for both to finish.
   const [objText, image] = await Promise.all([
     loadText(files.obj),
     loadImage(files.texture),
   ]);
-  if (loadId !== latestLoadId) return; // a newer loadModel() call took over
-
-  const mesh = parseOBJ(objText);
-  const newModel = uploadModel(mesh, image);
-
-  // Swap in the new model only now that it is complete. Until this line,
-  // render() keeps drawing the previous one.
-  if (currentModel) deleteModel(currentModel);
-  currentModel = newModel;
-  camera.reset();
-
-  const triangles = mesh.indices.length / 3;
-  const vertices = mesh.positions.length / 3;
-  setStatus(`${name}: ${triangles.toLocaleString()} triangles, ${vertices.toLocaleString()} vertices`);
+  return uploadModel(parseOBJ(objText), image);
 }
 
-/** Copy mesh data and the texture image into GPU memory. */
+/**
+ * Copy mesh data and the texture image into GPU memory.
+ * `image` can be anything texImage2D accepts: an <img>, a <canvas>, ...
+ */
 function uploadModel(mesh, image) {
   // A vertex array object (VAO) records which buffers feed which attributes,
   // so drawing later only needs gl.bindVertexArray(vao).
@@ -183,18 +195,69 @@ function uploadModel(mesh, image) {
     indexCount: mesh.indices.length,
     texture: createTexture(gl, image),
     hasUVs: mesh.hasUVs,
+    minY: lowestY(mesh.positions),
   };
 }
 
-/** Free the GPU memory of a model we no longer draw. */
-function deleteModel(model) {
-  gl.deleteVertexArray(model.vao);
-  model.buffers.forEach((buffer) => gl.deleteBuffer(buffer));
-  gl.deleteTexture(model.texture);
+/** The smallest y coordinate in a flat [x, y, z, x, y, z, ...] position array. */
+function lowestY(positions) {
+  let minY = Infinity;
+  for (let i = 1; i < positions.length; i += 3) minY = Math.min(minY, positions[i]);
+  return minY;
 }
 
-function setStatus(text) {
-  document.getElementById('status').textContent = text;
+/** A large flat square at height y, facing up, with a tiling snow texture. */
+function createGround(y) {
+  const s = GROUND.halfSize;
+  const r = GROUND.textureRepeats;
+  const mesh = {
+    positions: new Float32Array([-s, y, -s,   s, y, -s,   s, y, s,   -s, y, s]),
+    normals: new Float32Array([0, 1, 0,   0, 1, 0,   0, 1, 0,   0, 1, 0]),
+    uvs: new Float32Array([0, 0,   r, 0,   r, r,   0, r]),
+    indices: new Uint32Array([0, 2, 1,   0, 3, 2]),
+    hasUVs: true,
+  };
+  return uploadModel(mesh, makeSnowTexture());
+}
+
+/**
+ * Paint a snow texture on a canvas: bluish white with soft drifts, fine grain
+ * and a few sparkles. Every pattern wraps around, so the texture tiles without seams.
+ */
+function makeSnowTexture(size = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(size, size);
+
+  // Drifts: random heights on a coarse grid, blended smoothly between grid
+  // points (value noise). Indices wrap with % so the pattern tiles.
+  const cells = 8;
+  const grid = Array.from({ length: cells * cells }, () => Math.random());
+  const smooth = (k) => k * k * (3 - 2 * k);
+  const drift = (x, y) => {
+    const gx = (x / size) * cells, gy = (y / size) * cells;
+    const x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const kx = smooth(gx - x0), ky = smooth(gy - y0);
+    const at = (i, j) => grid[((j % cells) * cells) + (i % cells)];
+    const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * kx;
+    const bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * kx;
+    return top + (bottom - top) * ky;
+  };
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let brightness = 0.84 + 0.06 * (drift(x, y) - 0.5) + 0.04 * (Math.random() - 0.5);
+      if (Math.random() < 0.004) brightness = 1.0; // a sparkle
+      const i = (y * size + x) * 4;
+      image.data[i + 0] = 255 * Math.min(1, brightness * 0.94);
+      image.data[i + 1] = 255 * Math.min(1, brightness * 0.97);
+      image.data[i + 2] = 255 * Math.min(1, brightness);
+      image.data[i + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  return canvas;
 }
 
 // -----------------------------------------------------------------------------
@@ -206,7 +269,8 @@ function setStatus(text) {
 function render(timeMs) {
   resizeCanvasToDisplaySize(gl.canvas);
   gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-  gl.clearColor(...BACKGROUND_COLOR);
+  const scene = sceneAt(settings.timeOfDay);
+  gl.clearColor(...scene.sky, 1.0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
   // --- Matrices ---
@@ -227,45 +291,154 @@ function render(timeMs) {
   gl.uniformMatrix3fv(uniforms.uNormalMatrix, false, normalMatrix);
   gl.uniform1f(uniforms.uTime, (timeMs / 1000) % TIME_WRAP_SECONDS);
 
-  // --- Texture ---
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, currentModel.texture);
-  gl.uniform1i(uniforms.uTexture, 0); // the sampler reads from texture unit 0
-  gl.uniform1i(uniforms.uHasTexture, currentModel.hasUVs ? 1 : 0);
-  gl.uniform3fv(uniforms.uFallbackColor, FALLBACK_COLOR);
-
-  // --- Lights and material ---
-  setLightingUniforms();
+  // --- Lights, material and fog ---
+  setLightingUniforms(scene);
+  gl.uniform3fv(uniforms.uFogColor, scene.sky);
+  gl.uniform1f(uniforms.uFogNear, FOG.near);
+  gl.uniform1f(uniforms.uFogFar, FOG.far);
 
   // TODO (artistic): update any values that change over time here.
 
   // --- Draw ---
-  gl.bindVertexArray(currentModel.vao);
-  gl.drawElements(gl.TRIANGLES, currentModel.indexCount, gl.UNSIGNED_INT, 0);
-  gl.bindVertexArray(null);
+  drawObject(ground);
+  drawObject(currentModel);
 
   requestAnimationFrame(render);
 }
 
-/** Send the camera position and everything in LIGHTING to the shaders. */
-function setLightingUniforms() {
-  const { ambient, directional, spot, material } = LIGHTING;
-  const scaled = (color, k) => vec3.scale(vec3.create(), color, k);
+/** Bind an object's texture and draw it. Both objects share the shaders and lights. */
+function drawObject(object) {
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, object.texture);
+  gl.uniform1i(uniforms.uTexture, 0); // the sampler reads from texture unit 0
+  gl.uniform1i(uniforms.uHasTexture, object.hasUVs ? 1 : 0);
+  gl.uniform3fv(uniforms.uFallbackColor, FALLBACK_COLOR);
+
+  gl.bindVertexArray(object.vao);
+  gl.drawElements(gl.TRIANGLES, object.indexCount, gl.UNSIGNED_INT, 0);
+  gl.bindVertexArray(null);
+}
+
+const toRadians = (degrees) => (degrees * Math.PI) / 180;
+
+const lerp = (a, b, k) => a + (b - a) * k;
+
+/**
+ * The scene's lighting at time t (0 = midday, 1 = night): find the two
+ * TIME_OF_DAY keyframes around t and blend every value between them.
+ */
+function sceneAt(t) {
+  let i = 0;
+  while (i < TIME_OF_DAY.length - 2 && t > TIME_OF_DAY[i + 1].t) i++;
+  const a = TIME_OF_DAY[i];
+  const b = TIME_OF_DAY[i + 1];
+  const k = Math.min(Math.max((t - a.t) / (b.t - a.t), 0), 1);
+
+  const scene = {};
+  for (const key of Object.keys(a)) {
+    scene[key] = Array.isArray(a[key])
+      ? a[key].map((value, j) => lerp(value, b[key][j], k))
+      : lerp(a[key], b[key], k);
+  }
+  return scene;
+}
+
+/** Send the camera position, the lights for this time of day, and the material to the shaders. */
+function setLightingUniforms(scene) {
+  // The Light color and Intensity controls tint and scale every light.
+  const master = vec3.scale(vec3.create(), settings.lightColor, settings.lightIntensity);
+  const light = (color, intensity) => {
+    const out = vec3.multiply(vec3.create(), color, master);
+    return vec3.scale(out, out, intensity);
+  };
 
   gl.uniform3fv(uniforms.uCameraPosition, camera.getPosition());
-  gl.uniform3fv(uniforms.uAmbientColor, scaled(ambient.color, ambient.intensity));
+  gl.uniform3fv(uniforms.uAmbientColor, light(scene.ambientColor, scene.ambientIntensity));
 
-  gl.uniform3fv(uniforms.uDirLightDirection, directional.direction);
-  gl.uniform3fv(uniforms.uDirLightColor, scaled(directional.color, directional.intensity));
+  // The sun (or moon) is a directional light. Azimuth and elevation give the
+  // direction it comes from; the shader wants the direction it travels.
+  const az = toRadians(SUN_AZIMUTH_DEG);
+  const el = toRadians(scene.sunElevationDeg);
+  const toSun = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
+  gl.uniform3fv(uniforms.uDirLightDirection, vec3.negate(vec3.create(), toSun));
+  gl.uniform3fv(uniforms.uDirLightColor, light(scene.sunColor, scene.sunIntensity));
 
-  const spotDirection = vec3.subtract(vec3.create(), spot.target, spot.position);
-  gl.uniform3fv(uniforms.uSpotLightPosition, spot.position);
-  gl.uniform3fv(uniforms.uSpotLightDirection, spotDirection);
-  gl.uniform3fv(uniforms.uSpotLightColor, scaled(spot.color, spot.intensity));
+  // The lamp is the spotlight.
+  gl.uniform3fv(uniforms.uSpotLightPosition, LAMP.position);
+  gl.uniform3fv(uniforms.uSpotLightDirection, vec3.subtract(vec3.create(), LAMP.target, LAMP.position));
+  gl.uniform3fv(uniforms.uSpotLightColor, light(LAMP.color, scene.lamp));
   // The shader compares cosines, which saves an acos() per pixel.
-  gl.uniform1f(uniforms.uSpotCosInner, Math.cos((spot.innerAngleDeg * Math.PI) / 180));
-  gl.uniform1f(uniforms.uSpotCosOuter, Math.cos((spot.outerAngleDeg * Math.PI) / 180));
+  gl.uniform1f(uniforms.uSpotCosInner, Math.cos(toRadians(LAMP.innerAngleDeg)));
+  gl.uniform1f(uniforms.uSpotCosOuter, Math.cos(toRadians(LAMP.outerAngleDeg)));
 
-  gl.uniform3fv(uniforms.uSpecularColor, scaled(material.specularColor, material.specularStrength));
-  gl.uniform1f(uniforms.uShininess, material.shininess);
+  gl.uniform3fv(uniforms.uSpecularColor, MATERIAL.specularColor);
+  gl.uniform1f(uniforms.uShininess, MATERIAL.shininess);
+  gl.uniform1i(uniforms.uUsePhong, MATERIAL.model === 'phong' ? 1 : 0);
+}
+
+// -----------------------------------------------------------------------------
+// Controls panel
+// -----------------------------------------------------------------------------
+// Every input in #controls has data-bind="a.b.c", the path of the value it edits
+// in `settings` (array indices work too: "spot.position.0"). Editing an input
+// writes straight into `settings`, and render() reads it on the next frame.
+
+function bindControls() {
+  for (const input of document.querySelectorAll('[data-bind]')) {
+    input.addEventListener('input', () => {
+      setPath(settings, input.dataset.bind, readInput(input));
+      showValue(input);
+    });
+  }
+  refreshControls();
+}
+
+/** Make every input show the value currently in `settings`. */
+function refreshControls() {
+  for (const input of document.querySelectorAll('[data-bind]')) {
+    writeInput(input, getPath(settings, input.dataset.bind));
+    showValue(input);
+  }
+}
+
+function readInput(input) {
+  if (input.type === 'checkbox') return input.checked;
+  if (input.type === 'color') return hexToRgb(input.value);
+  if (input.type === 'range' || input.type === 'number') return parseFloat(input.value);
+  return input.value; // <select>
+}
+
+function writeInput(input, value) {
+  if (input.type === 'checkbox') input.checked = value;
+  else if (input.type === 'color') input.value = rgbToHex(value);
+  else input.value = value;
+}
+
+/** Show a slider's value in the <output> right after it, with as many decimals as its step. */
+function showValue(input) {
+  const output = input.nextElementSibling;
+  if (output?.tagName !== 'OUTPUT') return;
+  const decimals = (input.step.split('.')[1] ?? '').length;
+  output.textContent = Number(input.value).toFixed(decimals);
+}
+
+function getPath(object, path) {
+  return path.split('.').reduce((value, key) => value[key], object);
+}
+
+function setPath(object, path, value) {
+  const keys = path.split('.');
+  const last = keys.pop();
+  const parent = keys.reduce((value, key) => value[key], object);
+  parent[last] = value;
+}
+
+/** "#ff8000" -> [1, 0.5, 0] */
+function hexToRgb(hex) {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+}
+
+/** [1, 0.5, 0] -> "#ff8000" */
+function rgbToHex(rgb) {
+  return '#' + rgb.map((c) => Math.round(c * 255).toString(16).padStart(2, '0')).join('');
 }
