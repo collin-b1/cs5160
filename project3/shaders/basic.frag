@@ -1,7 +1,7 @@
 #version 300 es
 // basic.frag — STUDENT FILE. Decides the color of each pixel.
-// Blinn-Phong shading: ambient + diffuse + specular from one directional light
-// and one spotlight. All vectors are in world space.
+// Blinn-Phong or Phong shading (MATERIAL.model in main.js): ambient + diffuse +
+// specular from one directional light (sun/moon) and one spotlight (lamp). All vectors are in world space.
 precision highp float;
 
 in vec2 vTexCoord;
@@ -30,8 +30,14 @@ uniform float uSpotCosInner;      // cos of the inner cone angle: full brightnes
 uniform float uSpotCosOuter;      // cos of the outer cone angle: no light outside it
 
 // Material. Diffuse and ambient reflectance come from the texture (baseColor).
-uniform vec3 uSpecularColor;  // color of highlights (usually white-ish for non-metals)
-uniform float uShininess;     // Blinn-Phong exponent: higher = smaller, sharper highlight
+uniform vec3 uSpecularColor;    // Ks: color of highlights (usually white-ish for non-metals)
+uniform float uShininess;       // specular exponent alpha: higher = smaller, sharper highlight
+uniform bool uUsePhong;         // true: Phong (r . v), false: Blinn-Phong (n . h)
+
+// Distance fog: fades surfaces into the sky color far from the camera.
+uniform vec3 uFogColor;
+uniform float uFogNear;         // no fog closer than this
+uniform float uFogFar;          // all fog farther than this
 
 out vec4 fragColor;
 
@@ -40,8 +46,15 @@ vec3 blinnPhong(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 baseColor) {
   float NdotL = max(dot(N, L), 0.0);
   if (NdotL <= 0.0) return vec3(0.0); // light is behind the surface: no diffuse, no highlight
 
-  vec3 H = normalize(L + V);           // halfway vector between light and viewer
-  float specular = pow(max(dot(N, H), 0.0), uShininess);
+  float cosPhi;
+  if (uUsePhong) {
+    vec3 R = reflect(-L, N);           // perfect mirror direction: r = 2(n.L)n - L
+    cosPhi = dot(R, V);
+  } else {
+    vec3 H = normalize(L + V);         // halfway vector between light and viewer
+    cosPhi = dot(N, H);
+  }
+  float specular = pow(max(cosPhi, 0.0), uShininess);
 
   return lightColor * (baseColor * NdotL + uSpecularColor * specular);
 }
@@ -70,6 +83,10 @@ void main() {
   // 1 inside the inner cone, 0 outside the outer cone, a smooth fade in between.
   float cone = smoothstep(uSpotCosOuter, uSpotCosInner, cosAngle);
   color += cone * blinnPhong(N, V, Lspot, uSpotLightColor, baseColor);
+
+  // --- Fog ---
+  float fog = smoothstep(uFogNear, uFogFar, distance(uCameraPosition, vWorldPosition));
+  color = mix(color, uFogColor, fog);
 
   fragColor = vec4(color, 1.0);
 }
