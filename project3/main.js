@@ -16,6 +16,7 @@ import {
   showError,
 } from './helpers.js';
 import { parseOBJ } from './obj-loader.js';
+import { LightShow } from './show.js';
 
 const { mat3, mat4, vec3 } = glMatrix;
 
@@ -87,6 +88,9 @@ const MATERIAL = {
   shininess: 32,                  // alpha
 };
 
+// How long the light show takes to fade in when it starts, and out when it stops.
+const SHOW_FADE_SECONDS = 1.0;
+
 // A float has about 7 significant digits. If time grew forever, animations in
 // the shader would get choppy after a few hours, so we wrap it around instead.
 const TIME_WRAP_SECONDS = 1000;
@@ -98,9 +102,14 @@ let gl;              // the WebGL2 context
 let program;         // the compiled shader program
 let uniforms;        // uniform locations, by name
 let camera;          // OrbitCamera from helpers.js
-let currentModel = null; // the tree: { vao, indexCount, texture, hasUVs, buffers, minY }
+let currentModel = null; // the tree: { vao, indexCount, texture, hasUVs, buffers, minY, maxY }
 let ground = null;       // the snowy ground, in the same form
 const settings = structuredClone(DEFAULT_SETTINGS); // current values, edited by the controls panel
+
+const show = new LightShow('assets/music.mp3');
+let showFade = 0;        // 0 = show off, 1 = fully on; eases between them
+let showState = null;    // the show's latest frame, kept so it can fade out after stopping
+let lastFrameMs = null;  // time of the previous frame, to measure frame length
 
 // -----------------------------------------------------------------------------
 // Startup
@@ -133,6 +142,8 @@ async function main() {
     'uSpotCosInner', 'uSpotCosOuter',
     'uSpecularColor', 'uShininess', 'uUsePhong',
     'uFogColor', 'uFogNear', 'uFogFar',
+    'uShow', 'uIsTree', 'uTreeTopY', 'uMelodyY', 'uMelodyColor', 'uMelodyPulse',
+    'uTwinkle', 'uFillY', 'uStar', 'uRippleRadius', 'uRippleColor', 'uRippleStrength',
   ]);
 
   camera = new OrbitCamera(canvas);
@@ -144,9 +155,13 @@ async function main() {
   // The ground sits at the bottom of the tree, a hair lower so a flat base
   // on the tree doesn't flicker against it (z-fighting).
   ground = createGround(currentModel.minY - 0.002);
+  currentModel.isTree = true;
 
   // Step 3: hook up the page controls.
   document.getElementById('reset-view').addEventListener('click', () => camera.reset());
+
+  const showButton = document.getElementById('show-toggle');
+  showButton.addEventListener('click', () => toggleShow(showButton).catch(showError));
 
   bindControls();
   document.getElementById('reset-lighting').addEventListener('click', () => {
@@ -156,6 +171,29 @@ async function main() {
 
   // Step 4: everything is ready, so start drawing.
   requestAnimationFrame(render);
+}
+
+/** Start or stop the light show, and keep the button and time slider in step. */
+async function toggleShow(button) {
+  const timeSlider = document.querySelector('[data-bind="timeOfDay"]');
+  if (show.playing) {
+    show.stop();
+    button.textContent = '▶ Play light show';
+    timeSlider.disabled = false;
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Loading music…';
+  try {
+    await show.start();
+    button.textContent = '■ Stop light show';
+    timeSlider.disabled = true; // the show sets the time of day (night) while it plays
+  } catch (error) {
+    button.textContent = '▶ Play light show';
+    throw error;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -195,15 +233,19 @@ function uploadModel(mesh, image) {
     indexCount: mesh.indices.length,
     texture: createTexture(gl, image),
     hasUVs: mesh.hasUVs,
-    minY: lowestY(mesh.positions),
+    ...heightRange(mesh.positions),
   };
 }
 
-/** The smallest y coordinate in a flat [x, y, z, x, y, z, ...] position array. */
-function lowestY(positions) {
+/** The lowest and highest y in a flat [x, y, z, x, y, z, ...] position array. */
+function heightRange(positions) {
   let minY = Infinity;
-  for (let i = 1; i < positions.length; i += 3) minY = Math.min(minY, positions[i]);
-  return minY;
+  let maxY = -Infinity;
+  for (let i = 1; i < positions.length; i += 3) {
+    minY = Math.min(minY, positions[i]);
+    maxY = Math.max(maxY, positions[i]);
+  }
+  return { minY, maxY };
 }
 
 /** A large flat square at height y, facing up, with a tiling snow texture. */
@@ -269,7 +311,26 @@ function makeSnowTexture(size = 256) {
 function render(timeMs) {
   resizeCanvasToDisplaySize(gl.canvas);
   gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
-  const scene = sceneAt(settings.timeOfDay);
+
+  // --- Light show ---
+  // Ease showFade toward 1 while the show plays and toward 0 after it stops.
+  const seconds = lastFrameMs === null ? 0 : Math.min((timeMs - lastFrameMs) / 1000, 0.1);
+  lastFrameMs = timeMs;
+  const step = seconds / SHOW_FADE_SECONDS;
+  showFade = show.playing ? Math.min(1, showFade + step) : Math.max(0, showFade - step);
+  showState = show.frame() ?? showState; // after stopping, fade out on the last frame
+  const fade = showState ? smoothstep01(showFade) : 0;
+
+  // The show takes place at night: blend the time of day toward night, then
+  // let the show brighten the moon and tint the sky with the music.
+  const scene = sceneAt(lerp(settings.timeOfDay, 1, fade));
+  let lamp = { ...LAMP, intensity: scene.lamp };
+  if (fade > 0) {
+    scene.sunIntensity += showState.moonBoost * fade;
+    scene.sky = scene.sky.map((c, i) => c + showState.skyTint[i] * fade);
+    lamp = blend(lamp, showState.lamp, fade);
+  }
+
   gl.clearColor(...scene.sky, 1.0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -292,12 +353,11 @@ function render(timeMs) {
   gl.uniform1f(uniforms.uTime, (timeMs / 1000) % TIME_WRAP_SECONDS);
 
   // --- Lights, material and fog ---
-  setLightingUniforms(scene);
+  setLightingUniforms(scene, lamp);
   gl.uniform3fv(uniforms.uFogColor, scene.sky);
   gl.uniform1f(uniforms.uFogNear, FOG.near);
   gl.uniform1f(uniforms.uFogFar, FOG.far);
-
-  // TODO (artistic): update any values that change over time here.
+  setShowUniforms(showState, fade);
 
   // --- Draw ---
   drawObject(ground);
@@ -313,6 +373,7 @@ function drawObject(object) {
   gl.uniform1i(uniforms.uTexture, 0); // the sampler reads from texture unit 0
   gl.uniform1i(uniforms.uHasTexture, object.hasUVs ? 1 : 0);
   gl.uniform3fv(uniforms.uFallbackColor, FALLBACK_COLOR);
+  gl.uniform1i(uniforms.uIsTree, object.isTree ? 1 : 0);
 
   gl.bindVertexArray(object.vao);
   gl.drawElements(gl.TRIANGLES, object.indexCount, gl.UNSIGNED_INT, 0);
@@ -322,6 +383,18 @@ function drawObject(object) {
 const toRadians = (degrees) => (degrees * Math.PI) / 180;
 
 const lerp = (a, b, k) => a + (b - a) * k;
+const smoothstep01 = (k) => k * k * (3 - 2 * k); // eases 0..1 in and out
+
+/** Blend two objects of numbers and number arrays, key by key: k = 0 gives a, 1 gives b. */
+function blend(a, b, k) {
+  const out = {};
+  for (const key of Object.keys(a)) {
+    out[key] = Array.isArray(a[key])
+      ? a[key].map((value, j) => lerp(value, b[key][j], k))
+      : lerp(a[key], b[key], k);
+  }
+  return out;
+}
 
 /**
  * The scene's lighting at time t (0 = midday, 1 = night): find the two
@@ -333,18 +406,33 @@ function sceneAt(t) {
   const a = TIME_OF_DAY[i];
   const b = TIME_OF_DAY[i + 1];
   const k = Math.min(Math.max((t - a.t) / (b.t - a.t), 0), 1);
-
-  const scene = {};
-  for (const key of Object.keys(a)) {
-    scene[key] = Array.isArray(a[key])
-      ? a[key].map((value, j) => lerp(value, b[key][j], k))
-      : lerp(a[key], b[key], k);
-  }
-  return scene;
+  return blend(a, b, k);
 }
 
-/** Send the camera position, the lights for this time of day, and the material to the shaders. */
-function setLightingUniforms(scene) {
+/**
+ * Send the light show's glow settings to the shader. Heights in the show state
+ * run 0..1 from the bottom of the tree to the top; here they become world heights.
+ */
+function setShowUniforms(state, fade) {
+  gl.uniform1f(uniforms.uShow, fade);
+  if (!state) return;
+  const { minY, maxY } = currentModel;
+  const treeHeight = (h) => minY + h * (maxY - minY);
+  gl.uniform1f(uniforms.uTreeTopY, maxY);
+  gl.uniform1f(uniforms.uMelodyY, treeHeight(state.melodyHeight));
+  gl.uniform3fv(uniforms.uMelodyColor, state.melodyColor);
+  gl.uniform1f(uniforms.uMelodyPulse, state.melodyPulse);
+  gl.uniform1f(uniforms.uTwinkle, state.twinkle);
+  // fill 0 must light nothing, so it maps to just below the tree.
+  gl.uniform1f(uniforms.uFillY, state.fill > 0 ? treeHeight(state.fill) : minY - 1);
+  gl.uniform1f(uniforms.uStar, state.star);
+  gl.uniform1f(uniforms.uRippleRadius, state.ripple.radius);
+  gl.uniform3fv(uniforms.uRippleColor, state.ripple.color);
+  gl.uniform1f(uniforms.uRippleStrength, state.ripple.strength);
+}
+
+/** Send the camera position, the lights, and the material to the shaders. */
+function setLightingUniforms(scene, lamp) {
   // The Light color and Intensity controls tint and scale every light.
   const master = vec3.scale(vec3.create(), settings.lightColor, settings.lightIntensity);
   const light = (color, intensity) => {
@@ -364,12 +452,12 @@ function setLightingUniforms(scene) {
   gl.uniform3fv(uniforms.uDirLightColor, light(scene.sunColor, scene.sunIntensity));
 
   // The lamp is the spotlight.
-  gl.uniform3fv(uniforms.uSpotLightPosition, LAMP.position);
-  gl.uniform3fv(uniforms.uSpotLightDirection, vec3.subtract(vec3.create(), LAMP.target, LAMP.position));
-  gl.uniform3fv(uniforms.uSpotLightColor, light(LAMP.color, scene.lamp));
+  gl.uniform3fv(uniforms.uSpotLightPosition, lamp.position);
+  gl.uniform3fv(uniforms.uSpotLightDirection, vec3.subtract(vec3.create(), lamp.target, lamp.position));
+  gl.uniform3fv(uniforms.uSpotLightColor, light(lamp.color, lamp.intensity));
   // The shader compares cosines, which saves an acos() per pixel.
-  gl.uniform1f(uniforms.uSpotCosInner, Math.cos(toRadians(LAMP.innerAngleDeg)));
-  gl.uniform1f(uniforms.uSpotCosOuter, Math.cos(toRadians(LAMP.outerAngleDeg)));
+  gl.uniform1f(uniforms.uSpotCosInner, Math.cos(toRadians(lamp.innerAngleDeg)));
+  gl.uniform1f(uniforms.uSpotCosOuter, Math.cos(toRadians(lamp.outerAngleDeg)));
 
   gl.uniform3fv(uniforms.uSpecularColor, MATERIAL.specularColor);
   gl.uniform1f(uniforms.uShininess, MATERIAL.shininess);
